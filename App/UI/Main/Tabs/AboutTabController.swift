@@ -336,7 +336,7 @@ class AboutTabController: NSViewController {
             case is MFLicenseTypeInfoForce:
             
                 /// Case: Force
-                message = "The app will appear to be licensed due to the FORCE_LICENSED flag"
+                message = "Local build" /// Keep this short – the label doesn't wrap and gets clipped at the window edge
             
             default:
             
