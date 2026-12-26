@@ -44,6 +44,8 @@ NS_ASSUME_NONNULL_BEGIN
 NSString *MFLocale(void);
 NSString *MFLanguageCode(void);
 
+CGEventFlags MFModifierFlagForKeyCode(CGKeyCode keyCode);
+
 CFTimeInterval machTimeToSeconds(uint64_t tsMach);
 uint64_t secondsToMachTime(CFTimeInterval tsSeconds);
 

@@ -51,6 +51,9 @@ typedef enum {
 
 + (void)handleModificationHasBeenUsed;
 
++ (void)setSyntheticKeyboardFlags:(CGEventFlags)flags held:(BOOL)held;
++ (CGEventFlags)heldKeyboardFlags;
+
 + (MFModifierPriority)kbModPriority;
 + (MFModifierPriority)btnModPriority;
 

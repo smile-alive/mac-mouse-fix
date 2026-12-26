@@ -446,7 +446,12 @@ static NSAttributedString *getStringForSystemDefinedEventOrSymbolicHotkey(int ty
     
     /// Get modifer flags str
     NSString *flagsStr = [UIStrings getKeyboardModifierString:flags];
-    
+
+    /// Lone modifier key – its own flag is part of `flags`, so the modifier string already names it (e.g. "⌘")
+    if (MFModifierFlagForKeyCode(keyCode) != 0) {
+        return flagsStr.attributed;
+    }
+
     /// Get keyboard key string from MASShortcut
     NSString *keyStr = [UIStrings getStringForKeyCode: keyCode];
 

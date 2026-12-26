@@ -35,14 +35,13 @@
 
     DDLogDebug("Executing action array: %@, phase: %@", actionArray, @(phase));
     
-    if (phase == kMFActionPhaseEnd) {
-        return; /// TODO: Actually implement actions with different phases
-    }
-               
     for (NSDictionary *actionDict in actionArray) {
-        
+
         MFStringConstant actionType = actionDict[kMFActionDictKeyType];
-    
+
+        /// Only keyboard shortcuts react to the end phase (keyUp on button release). Other actions fire once at start.
+        if (phase == kMFActionPhaseEnd && ![actionType isEqualToString:kMFActionDictTypeKeyboardShortcut]) continue;
+
         if ([actionType isEqualToString:kMFActionDictTypeSymbolicHotkey]) {
             
             MFSymbolicHotkey shk = ((NSNumber *)actionDict[kMFActionDictKeyGenericVariant]).intValue;
@@ -134,15 +133,15 @@
                         }
                         bfmethod(bfmethod_commandBracket) {
                             MFVKCAndFlags *shortcut = MFEmulateNSMenuItemRemapping((isleft ? kVK_ANSI_LeftBracket : kVK_ANSI_RightBracket), kCGEventFlagMaskCommand);
-                            postKeyboardShortcut(shortcut.vkc,  (CGSModifierFlags)shortcut.modifierMask);
+                            postKeyboardShortcut(shortcut.vkc,  (CGSModifierFlags)shortcut.modifierMask, kMFActionPhaseCombined);
                         }
                         bfmethod(bfmethod_commandLeftRightArrow) {
-                            if (isleft)     postKeyboardShortcut(kVK_LeftArrow,  (CGSModifierFlags)kCGEventFlagMaskCommand);
-                            else            postKeyboardShortcut(kVK_RightArrow, (CGSModifierFlags)kCGEventFlagMaskCommand);
+                            if (isleft)     postKeyboardShortcut(kVK_LeftArrow,  (CGSModifierFlags)kCGEventFlagMaskCommand, kMFActionPhaseCombined);
+                            else            postKeyboardShortcut(kVK_RightArrow, (CGSModifierFlags)kCGEventFlagMaskCommand, kMFActionPhaseCombined);
                         }
                         bfmethod(bfmethod_optionCommandBracket) {
                             MFVKCAndFlags *shortcut  = MFEmulateNSMenuItemRemapping((isleft ? kVK_ANSI_LeftBracket : kVK_ANSI_RightBracket), (kCGEventFlagMaskAlternate|kCGEventFlagMaskCommand));
-                            postKeyboardShortcut(shortcut.vkc,  (CGSModifierFlags)shortcut.modifierMask);
+                            postKeyboardShortcut(shortcut.vkc,  (CGSModifierFlags)shortcut.modifierMask, kMFActionPhaseCombined);
                         }
                     }
                     endof_bfmethods: {}
@@ -160,7 +159,7 @@
             
             NSNumber *keycode = actionDict[kMFActionDictKeyKeyboardShortcutVariantKeycode];
             NSNumber *flags = actionDict[kMFActionDictKeyKeyboardShortcutVariantModifierFlags];
-            postKeyboardShortcut(keycode.intValue, flags.intValue);
+            postKeyboardShortcut(keycode.intValue, flags.intValue, phase);
             
         } else if ([actionType isEqualToString:kMFActionDictTypeSystemDefinedEvent]) {
             
@@ -219,16 +218,35 @@ static void postSystemDefinedEvent(MFSystemDefinedEventType type, NSEventModifie
 
 #pragma mark - Keyboard shortcuts
 
-static void postKeyboardShortcut(CGKeyCode keyCode, CGSModifierFlags modifierFlags) {
-    
-    DDLogDebug("postKeyboardShortcut: Posting shortcut with %@", vardesc(keyCode, modifierFlags));
+static void postKeyboardShortcut(CGKeyCode keyCode, CGSModifierFlags modifierFlags, MFActionPhase phase) {
+
+    /// Start -> keyDown only, End -> keyUp only, so holding the mouse button holds the key.
+    ///     Note: Synthetic keyDown doesn't auto-repeat, so held keys don't repeat in text fields. We'd need a repeat timer for that.
+
+    DDLogDebug("postKeyboardShortcut: Posting shortcut with %@", vardesc(keyCode, modifierFlags, phase));
 
     /// Create key events
     CGEventRef keyUp = CGEventCreateKeyboardEvent(NULL, keyCode, false);
     CGEventRef keyDown = CGEventCreateKeyboardEvent(NULL, keyCode, true);
-    CGEventSetFlags(keyDown, (CGEventFlags)modifierFlags);
-    CGEventSetFlags(keyUp, (CGEventFlags)modifierFlags);
-    
+
+    if (CGEventGetType(keyDown) == kCGEventFlagsChanged) {
+
+        /// Lone modifier key
+        ///     `CGEventCreateKeyboardEvent()` already set the type and the key's own flags. We only add the other modifiers that are held, so apps don't think those were released.
+        CGEventFlags ownFlags = CGEventGetFlags(keyDown);
+
+        /// Let our own modifications (e.g. Command + scroll to zoom) see the held modifier
+        if (phase == kMFActionPhaseStart)   [Modifiers setSyntheticKeyboardFlags: ownFlags held: YES];
+        if (phase == kMFActionPhaseEnd)     [Modifiers setSyntheticKeyboardFlags: ownFlags held: NO];
+
+        CGEventSetFlags(keyDown, [Modifiers heldKeyboardFlags] | ownFlags);
+        CGEventSetFlags(keyUp,   [Modifiers heldKeyboardFlags]);
+
+    } else {
+        CGEventSetFlags(keyDown, (CGEventFlags)modifierFlags);
+        CGEventSetFlags(keyUp, (CGEventFlags)modifierFlags);
+    }
+
     /// Fix up keyboard type [Aug 2025]
     ///     Explanation: [Aug 2025] When I attach 2 keyboards to my Mac, one ANSI, one JIS, then `CGEventCreateKeyboardEvent()` seems to not match the keyboard type retrieved any other way we know (MFKeyboardTypeCurrent(), LMGetKbdType(), LMGetKbdLast(), CGEventSourceCreate()).
     ///         Even when you pass a CGEventSource with the desired keyboardType, CGEventCreateKeyboardEvent() just overrides it. It seems like a bug in CoreGraphics.
@@ -245,11 +263,16 @@ static void postKeyboardShortcut(CGKeyCode keyCode, CGSModifierFlags modifierFla
     //CGEventFlags originalModifierFlags = CGEventGetFlags(CGEventCreate(NULL));
     CGEventRef modEvent = CGEventCreate(NULL);
     //CGEventSetFlags(modEvent, originalModifierFlags);
+    if (phase == kMFActionPhaseEnd) CGEventSetFlags(modEvent, [Modifiers heldKeyboardFlags]); /// The current system state may still contain the flags of the keyDown we posted in the start phase, and we don't want to restore those.
 
     /// Send key events
-    [MFEventTap postCGEvent: keyDown];
-    [MFEventTap postCGEvent: keyUp];
-    [MFEventTap postCGEvent: modEvent];
+    if (phase != kMFActionPhaseEnd) {
+        [MFEventTap postCGEvent: keyDown];
+    }
+    if (phase != kMFActionPhaseStart) {
+        [MFEventTap postCGEvent: keyUp];
+        [MFEventTap postCGEvent: modEvent];
+    }
     
     CFRelease(keyDown);
     CFRelease(keyUp);

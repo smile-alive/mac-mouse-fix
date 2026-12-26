@@ -12,6 +12,7 @@
 #import "ModificationUtility.h"
 #import "MFMessagePort.h"
 #import "Logging.h"
+#import "SharedUtility.h"
 #import "Threads.h"
 #import "MFEventTap.h"
 
@@ -22,12 +23,20 @@
 /// Explanation for this class:
 ///  When the user records keyboard shortcuts in the mainApp we wanted to use eventTaps for that. I think otherwise certain keys weren't captured. Not sure though. The helper already has permissions to use eventTaps so the mainApp delegates the capturing to the helper.
 
+/// A lone modifier key (e.g. just Command) is captured when it's released without any other key having been pressed in between.
+///     Otherwise pressing Command as part of Command-C would be captured as soon as Command goes down.
+static CGKeyCode _soloModifierKeyCode = USHRT_MAX;
+static CGEventFlags _soloModifierFlags = 0;
+
 + (void)enable {
     assertRunLoop(IOThread.runLoop);
 
     DDLogInfo("Enabling keyCaptureMode");
+
+    _soloModifierKeyCode = USHRT_MAX;
+
     static dispatch_once_t onceToken; dispatch_once(&onceToken, ^{
-        [MFEventTap registerListener: kListenerID forEvents: kMFEventType_KeyPress callback: keyCaptureModeCallback];
+        [MFEventTap registerListener: kListenerID forEvents: (kMFEventType_KeyPress | kMFEventType_KeyboardModifier) callback: keyCaptureModeCallback];
     });
     [MFEventTap enable: true forListener: kListenerID];
 }
@@ -46,11 +55,42 @@ void keyCaptureModeCallback(MFEventType eventType, CGEventRef *eventPtr) {
     CGEventFlags flags  = CGEventGetFlags(event);
     
     NSDictionary *payload;
-    
-    if (type == kCGEventKeyDown) {
-        
+
+    if (type == kCGEventFlagsChanged) {
+
         CGKeyCode keyCode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-        
+        CGEventFlags modFlag = MFModifierFlagForKeyCode(keyCode);
+        CGEventFlags heldMods = flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskShift | kCGEventFlagMaskAlternate | kCGEventFlagMaskControl);
+
+        if (modFlag != 0 && (flags & modFlag)) {
+            /// Modifier went down – remember it if it's the only one held
+            if (heldMods == modFlag) {
+                _soloModifierKeyCode = keyCode;
+                _soloModifierFlags = flags;
+            } else {
+                _soloModifierKeyCode = USHRT_MAX;
+            }
+        } else if (modFlag != 0 && keyCode == _soloModifierKeyCode && heldMods == 0) {
+            /// Remembered modifier was released on its own -> capture it
+            payload = @{
+                @"keyCode": @(keyCode),
+                @"flags": @(_soloModifierFlags), /// Includes the modifier's own flag, like a real flagsChanged keyDown event
+            };
+            [MFMessagePort sendMessage:@"keyCaptureModeFeedback" withPayload:payload waitForReply:NO];
+            [KeyCaptureMode disable];
+            _soloModifierKeyCode = USHRT_MAX;
+        } else {
+            _soloModifierKeyCode = USHRT_MAX;
+        }
+
+        return; /// Don't set `*eventPtr = NULL` – other `kMFEventType_KeyboardModifier` listeners (Modifiers.m) receive the same pointer. (Also lets the mainApp preview the held modifiers)
+
+    } else if (type == kCGEventKeyDown) {
+
+        _soloModifierKeyCode = USHRT_MAX;
+
+        CGKeyCode keyCode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+
         if (keyCaptureModePayloadIsValidWithKeyCode(keyCode, flags)) {
             
             payload = @{

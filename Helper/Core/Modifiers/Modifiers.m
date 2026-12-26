@@ -50,6 +50,10 @@
 
 static NSMutableDictionary *_modifiers;
 
+/// Keyboard modifiers held by our own actions (a mouse button remapped to a lone modifier key)
+///     The flagsChanged events we post aren't reflected in the flags of real scroll events (observed on macOS 27), so we track them here.
+static CGEventFlags _syntheticKbFlags = 0;
+
 #pragma mark - Load
 
 + (void)load_Manual {
@@ -334,8 +338,8 @@ static NSUInteger flagsFromEvent(CGEventRef _Nullable event) {
     mask &= ~kCGEventFlagMaskAlphaShift;
     
     /// Get new flags
-    NSUInteger flags = CGEventGetFlags(event) & mask;
-    
+    NSUInteger flags = (CGEventGetFlags(event) | _syntheticKbFlags) & mask;
+
     /// Release
     if (eventWasNULL) CFRelease(event);
     
@@ -344,6 +348,27 @@ static NSUInteger flagsFromEvent(CGEventRef _Nullable event) {
 }
 
 #pragma mark Main Interface
+
++ (void)setSyntheticKeyboardFlags:(CGEventFlags)flags held:(BOOL)held {
+
+    /// Only touch the bits in `flags`, since another button may be holding a different modifier.
+    if (held)   _syntheticKbFlags |= flags;
+    else        _syntheticKbFlags &= ~flags;
+
+    /// When actively listening, nobody re-reads the flags on demand, so run the regular change handling
+    ///     (When passively used, the flags are read on demand and pick up `_syntheticKbFlags` there.)
+    if (_kbModPriority == kMFModifierPriorityActiveListen) {
+        CGEventRef event = CGEventCreate(NULL);
+        CGEventSetFlags(event, [self heldKeyboardFlags]); /// The flags from `CGEventCreate(NULL)` may still contain the modifier we're releasing, and our taps never see the events we post, so nothing would correct that later.
+        kbModsChanged(kMFEventType_KeyboardModifier, &event);
+        CFRelease(event);
+    }
+}
+
++ (CGEventFlags)heldKeyboardFlags {
+    /// Modifiers held on the hardware or by our own actions.
+    return CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) | _syntheticKbFlags;
+}
 
 + (NSDictionary *)modifiersWithEvent:(CGEventRef _Nullable)event {
     

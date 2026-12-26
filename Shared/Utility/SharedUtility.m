@@ -13,6 +13,7 @@
 #import "SharedUtility.h"
 @import AppKit.NSScreen;
 #import <objc/runtime.h>
+#import <Carbon/Carbon.h>
 #import "Logging.h"
 #import "MFGate.h"
 #import "SharedMacros.h"
@@ -70,6 +71,20 @@ NSString *MFLanguageCode(void) {
         result = @"en";
     }
     return (id)result;
+}
+
+#pragma mark - Keyboard
+
+CGEventFlags MFModifierFlagForKeyCode(CGKeyCode keyCode) {
+    /// Returns 0 for non-modifier keys.
+    ///     fn and capsLock are left out since their flags don't reliably reflect whether the key is held.
+    switch (keyCode) {
+        case kVK_Command: case kVK_RightCommand:    return kCGEventFlagMaskCommand;
+        case kVK_Shift:   case kVK_RightShift:      return kCGEventFlagMaskShift;
+        case kVK_Option:  case kVK_RightOption:     return kCGEventFlagMaskAlternate;
+        case kVK_Control: case kVK_RightControl:    return kCGEventFlagMaskControl;
+        default:                                    return 0;
+    }
 }
 
 #pragma mark - Time
